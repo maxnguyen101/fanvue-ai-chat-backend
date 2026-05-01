@@ -1,0 +1,42 @@
+{
+  "name": "fanvue-ai-chat-backend",
+  "version": "1.0.0",
+  "description": "Production-ready Express backend for a Fanvue online creator AI chat automation workflow.",
+  "main": "dist/server.js",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "esbuild src/server.ts --bundle --platform=node --format=cjs --outfile=dist/server.js --sourcemap",
+    "start": "node dist/server.js",
+    "test:webhook": "tsx src/scripts/testWebhook.ts",
+    "test:flows": "tsx src/scripts/testConversationFlows.ts",
+    "test:stress": "tsx src/scripts/stressConversation.ts",
+    "inspect:conversation": "tsx src/scripts/inspectConversation.ts",
+    "typecheck": "esbuild src/server.ts src/scripts/testWebhook.ts --bundle=false --platform=node --format=cjs --outdir=/tmp/fanvue-ai-chat-typecheck",
+    "telegram:user:login": "tsx src/scripts/telegramUserLogin.ts",
+    "ollama:pull": "ollama pull qwen3:14b",
+    "ollama:pull:qwen14b": "ollama pull qwen3:14b",
+    "ollama:pull:fallback": "ollama pull qwen3:8b",
+    "ollama:test": "ollama run qwen3:14b \"Reply in one short sentence: hii, are you working?\""
+  },
+  "engines": {
+    "node": ">=18.17"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.105.1",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
+    "input": "^1.0.1",
+    "nodemailer": "^8.0.7",
+    "openai": "^6.35.0",
+    "telegram": "^2.26.22",
+    "zod": "^4.4.1"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^25.6.0",
+    "@types/nodemailer": "^8.0.0",
+    "esbuild": "^0.27.7",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  }
+}

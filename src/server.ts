@@ -48,6 +48,31 @@ app.get("/health", (_req: Request, res: Response) => {
   });
 });
 
+app.get("/health/deps", async (_req: Request, res: Response) => {
+  const base = (process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434").replace(/\/$/, "");
+  let ollamaReachable = false;
+
+  try {
+    const controller = new AbortController();
+    const t = setTimeout(() => controller.abort(), 2500);
+    const r = await fetch(`${base}/api/tags`, { signal: controller.signal });
+    clearTimeout(t);
+    ollamaReachable = r.ok;
+  } catch {
+    ollamaReachable = false;
+  }
+
+  res.json({
+    ok: true,
+    llm_provider: process.env.LLM_PROVIDER || "ollama",
+    ollama_base_url: base,
+    ollama_reachable: ollamaReachable,
+    telegram_bot_token_configured: Boolean(process.env.TELEGRAM_BOT_TOKEN),
+    telegram_user_enabled: process.env.TELEGRAM_USER_ENABLED === "true",
+    telegram_dry_run: process.env.TELEGRAM_DRY_RUN === "true"
+  });
+});
+
 app.use(fanvueOAuthRouter);
 app.use(contentAdminRouter);
 app.use(localChatRouter);
@@ -72,12 +97,13 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   });
 });
 
-app.listen(port, () => {
+app.listen(port, "0.0.0.0", () => {
   console.log(
     JSON.stringify({
       level: "info",
       message: "Fanvue AI chat backend listening",
-      port
+      port,
+      host: "0.0.0.0"
     })
   );
 });

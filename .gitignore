@@ -1,4 +1,6 @@
 .env
+.telegram-login-code.tmp
+.telegram-login-progress.log
 node_modules/
 dist/
 data/

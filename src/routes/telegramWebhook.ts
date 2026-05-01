@@ -7,6 +7,7 @@ import {
   setTelegramWebhook,
   verifyTelegramWebhookSecret
 } from "../services/telegram";
+import { pickTelegramDatasetPhotoPath } from "../services/telegramPhotoDataset";
 
 const telegramUpdateSchema = z
   .object({
@@ -50,6 +51,34 @@ interface NormalizedTelegramMessage {
 
 export const telegramWebhookRouter = Router();
 
+/** Telegram closes the HTTP connection if the handler does not respond quickly; LLM work runs in the background. */
+const processedTelegramUpdateIds = new Set<number>();
+const MAX_TELEGRAM_UPDATE_DEDUP = 5000;
+
+function rememberTelegramUpdateId(updateId: number): boolean {
+  if (processedTelegramUpdateIds.has(updateId)) {
+    return false;
+  }
+
+  processedTelegramUpdateIds.add(updateId);
+
+  if (processedTelegramUpdateIds.size > MAX_TELEGRAM_UPDATE_DEDUP) {
+    const toDrop = processedTelegramUpdateIds.size - Math.floor(MAX_TELEGRAM_UPDATE_DEDUP * 0.75);
+
+    for (let i = 0; i < toDrop; i++) {
+      const first = processedTelegramUpdateIds.values().next().value;
+
+      if (first === undefined) {
+        break;
+      }
+
+      processedTelegramUpdateIds.delete(first);
+    }
+  }
+
+  return true;
+}
+
 telegramWebhookRouter.get("/webhooks/telegram", (_req: Request, res: Response) => {
   res.json({
     ok: true,
@@ -79,15 +108,33 @@ telegramWebhookRouter.post("/webhooks/telegram", async (req: Request, res: Respo
       return;
     }
 
-    const result = await handleIncomingTelegramMessage({
+    const updateId = parsed.data.update_id;
+
+    if (!rememberTelegramUpdateId(updateId)) {
+      res.json({ ok: true, duplicate: true, update_id: updateId });
+      return;
+    }
+
+    const payload = {
       chatId: message.chat.id,
       userId: message.from?.id ?? Number(message.chat.id),
       displayName: buildDisplayName(message.from),
       messageId: message.message_id,
       messageText: message.text
+    };
+
+    void handleIncomingTelegramMessage(payload).catch((error) => {
+      console.error(
+        JSON.stringify({
+          level: "error",
+          message: "Telegram webhook background handler failed",
+          update_id: updateId,
+          detail: error instanceof Error ? error.message : "Unknown error"
+        })
+      );
     });
 
-    res.json({ ok: true, ...result });
+    res.json({ ok: true, accepted: true, update_id: updateId });
   } catch (error) {
     next(error);
   }
@@ -145,6 +192,14 @@ telegramWebhookRouter.get("/api/telegram/webhook-info", async (req: Request, res
 });
 
 async function handleIncomingTelegramMessage(message: NormalizedTelegramMessage) {
+  console.log(
+    JSON.stringify({
+      level: "info",
+      message: "Telegram bot pipeline started",
+      telegram_user_id: message.userId
+    })
+  );
+
   const result = await generateChatPipelineReply({
     fan: {
       id: `telegram:${message.userId}`,
@@ -155,10 +210,23 @@ async function handleIncomingTelegramMessage(message: NormalizedTelegramMessage)
     channelLabel: "telegram"
   });
 
+  const photoPath = await pickTelegramDatasetPhotoPath();
+
   await sendTelegramMessage({
     chatId: message.chatId,
-    text: result.reply
+    text: result.reply,
+    photoPath
   });
+
+  console.log(
+    JSON.stringify({
+      level: "info",
+      message: "Telegram bot reply sent",
+      channel: "telegram",
+      route: result.route,
+      blocked: result.blocked
+    })
+  );
 
   return {
     channel: "telegram",

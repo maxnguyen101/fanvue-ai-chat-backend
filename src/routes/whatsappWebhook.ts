@@ -215,6 +215,7 @@ async function handleIncomingWhatsAppMessage(message: NormalizedWhatsAppMessage)
   await updateFanMemoryAfterExchange({
     fan,
     previousMemory: memory,
+    channelLabel: "whatsapp",
     userMessage: message.messageText,
     botReply:
       customRequestAction.type === "soft_custom_pitch"

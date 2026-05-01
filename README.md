@@ -1,8 +1,10 @@
 # Fanvue AI Chat Automation Backend
 
-Express + TypeScript backend for a Fanvue online creator chat workflow. It uses mocked Fanvue webhook events locally, keeps per-fan memory in Supabase, generates short replies through an LLM provider layer, runs safety checks, and sends through a Fanvue API adapter when real credentials/endpoints are available.
+Express + TypeScript backend for a Fanvue online creator chat workflow. It uses mocked Fanvue webhook events locally, keeps per-fan memory in Supabase, generates persona-tuned replies through an LLM provider layer, runs safety checks, and sends through a Fanvue API adapter when real credentials/endpoints are available.
 
 This project does not scrape Fanvue and does not use browser automation. The live integration point is the official Fanvue API/webhook layer only.
+
+**Where the code lives:** the maintained backend folder is `war thunder` on your Desktop (`/Users/maxwellnguyen/Desktop/war thunder`). Older notes may say `AI_Girl_LoRA`—same project lineage; use this path for `cd`, `.env`, `screen`, and deploy roots.
 
 ## Architecture
 
@@ -39,8 +41,10 @@ LLM_PROVIDER=ollama
 OLLAMA_BASE_URL=http://localhost:11434
 OLLAMA_MODEL=qwen3:14b
 OLLAMA_KEEP_ALIVE=10m
-LOCAL_MAX_OUTPUT_TOKENS=90
+LOCAL_MAX_OUTPUT_TOKENS=240
 LOCAL_TEMPERATURE=0.75
+BOT_REPLY_MAX_CHARS=1400
+OLLAMA_REPEAT_PENALTY=1.12
 
 # Optional cloud fallback.
 OPENAI_API_KEY=
@@ -147,7 +151,9 @@ create table if not exists public.fan_memory (
   last_interaction_at timestamptz,
   notes text not null default '',
   created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
+  updated_at timestamptz not null default now(),
+  last_channel text,
+  message_count bigint not null default 0
 );
 
 alter table public.fan_memory enable row level security;
@@ -155,9 +161,10 @@ alter table public.fan_memory enable row level security;
 create or replace function public.set_updated_at()
 returns trigger
 language plpgsql
+set search_path = public, pg_temp
 as $$
 begin
-  new.updated_at = now();
+  new.updated_at := now();
   return new;
 end;
 $$;
@@ -169,6 +176,8 @@ before update on public.fan_memory
 for each row
 execute function public.set_updated_at();
 ```
+
+**Existing projects:** run `supabase_memory_upgrade.sql` in the SQL editor to add `last_channel` / `message_count`, fix `set_updated_at` search path, and refresh RPCs (`fanvue_get_memory`, `fanvue_upsert_memory`, plus new `fanvue_delete_memory` for clearing rows when using publishable key + `SUPABASE_BACKEND_RPC_SECRET`).
 
 This backend prefers a server-side Supabase secret/service-role key. If you only have a publishable/anon key, set `SUPABASE_PUBLISHABLE_KEY` and `SUPABASE_BACKEND_RPC_SECRET`; the installed Supabase RPC functions check that backend-only secret before reading or writing Fanvue data. Browser clients still should not receive `SUPABASE_BACKEND_RPC_SECRET`.
 
@@ -321,6 +330,38 @@ Placeholders:
 
 The pasted Fanvue starter uses OAuth variables such as `OAUTH_CLIENT_ID`, `OAUTH_CLIENT_SECRET`, `OAUTH_SCOPES`, `OAUTH_REDIRECT_URI`, and `API_BASE_URL=https://api.fanvue.com`. Fanvue API calls use OAuth bearer tokens. Keep using official Fanvue Developer Area credentials and official webhook/API docs. Do not add scraping or browser automation.
 
+## Tailscale Funnel (public HTTPS → localhost)
+
+Vendor webhooks (Telegram Bot API, WhatsApp Cloud API, Fanvue) need a **stable HTTPS URL** that reaches this Mac. [Tailscale Funnel](https://tailscale.com/kb/1247/funnel-serve-use-cases) proxies `https://<your-node>.<tailnet>.ts.net` to a local port (default **3000**).
+
+1. In the [Tailscale admin console](https://login.tailscale.com/admin/acls), ensure your tailnet allows **Funnel** for this node (see [Funnel requirements](https://tailscale.com/docs/features/tailscale-funnel)).
+2. Start the backend so `/health` responds on `PORT` (from `.env`, default `3000`).
+3. From the project root:
+
+```bash
+npm run tailscale:funnel
+npm run tailscale:status
+```
+
+Set `PUBLIC_BASE_URL` (and OAuth redirect, webhook URLs in third-party dashboards) to your Funnel hostname, for example `https://fanvue-ai-mac.tailf8c0af.ts.net`. To clear Funnel routing: `npm run tailscale:funnel:reset`.
+
+On **macOS**, if you see **`tailscaled.socket: no such file or directory`**:
+
+1. **Do not mix** the Homebrew **`tailscale`** CLI with a **GUI Tailscale** (App Store or Standalone) unless you know what you’re doing — they often talk to **different daemons**. Prefer the app’s CLI: the npm scripts use Spotlight to find **`io.tailscale.ipn.macsys`** (Standalone) or **`io.tailscale.ipn.macos`** (App Store) and run **`…/Tailscale.app/Contents/MacOS/Tailscale`**. You can force it: **`TAILSCALE_BIN=/path/to/Contents/MacOS/Tailscale`**.
+2. **Find your app** if it is not under `/Applications`:  
+   `mdfind "kMDItemCFBundleIdentifier == 'io.tailscale.ipn.macsys' || kMDItemCFBundleIdentifier == 'io.tailscale.ipn.macos'"`  
+   then set **`TAILSCALE_BIN`** to that bundle’s **`Contents/MacOS/Tailscale`**.
+3. **Funnel needs the backend listening** before it is useful: **`curl -sS http://127.0.0.1:3000/health`** should return JSON.
+4. If you only use **Telegram user-account (MTProto) mode**, you **do not need Funnel** for those DMs.
+
+### Telegram: random photos (`final_dataset`) and a “public” bot
+
+Bot replies and **user-account (GramJS)** replies can send a **random local image** per message, with the reply text as the **photo caption**. Set `TELEGRAM_REPLY_WITH_PHOTO=true` (default in `.env.example`) and keep images under `final_dataset/` next to the app, or set `TELEGRAM_PHOTO_DATASET_DIR` to an absolute path. That folder stays **gitignored**; copy it onto any server that runs the backend.
+
+**Share the bot:** send people `https://t.me/<your_bot_username>` (from BotFather → your bot). **Groups:** in BotFather → *Bot Settings* → *Group Privacy*, **disable** privacy if you want the bot to read ordinary group messages (not only `/commands`). **GitHub:** make the repository public under *Settings → General → Danger zone*, or run `gh repo edit --visibility public`.
+
+For a long-lived session you can run the same `tailscale funnel --bg 3000` line inside `screen` (for example a session named `tailscale-fanvue`).
+
 ## WhatsApp Integration
 
 This backend also supports the official Meta WhatsApp Cloud API. It does not use WhatsApp Web, scraping, browser automation, or unofficial WhatsApp clients.
@@ -365,7 +406,11 @@ curl -X POST http://localhost:3000/test/whatsapp \
 
 ## Telegram User Account Mode
 
-Telegram can also reply as your actual Telegram user account through Telegram's official MTProto API. This is separate from the Bot API. Keep it conservative: the code only responds to inbound private messages, ignores groups/channels, and waits before replying.
+**Use this when you want fans to see messages from your real Telegram account** (your personal profile / “you” in the chat), **not** from a `@SomethingBot`. Outbound DMs are sent with the same logged-in user you authorize in the login script below. Telegram does not expose your raw phone number in the chat UI to the other person; they see your Telegram name and @username like any normal DM.
+
+This uses Telegram’s official **MTProto user API** (GramJS). It is separate from the **Bot API** (`TELEGRAM_BOT_TOKEN` + webhooks). Fans must write to **your user** (private chat with your account). Messages sent to a bot will still be handled by the bot path, not this mode.
+
+Keep it conservative: the code only responds to inbound **private** messages, ignores groups/channels, and waits before replying (`TELEGRAM_USER_REPLY_DELAY_MS`).
 
 Get your API credentials:
 

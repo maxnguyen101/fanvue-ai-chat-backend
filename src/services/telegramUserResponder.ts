@@ -7,6 +7,7 @@ import {
   sendTelegramUserMessage,
   type TelegramUserMessage
 } from "./telegramUserSession";
+import { pickTelegramDatasetPhotoPath } from "./telegramPhotoDataset";
 
 const processedMessageIds = new Set<string>();
 const pendingMessageBursts = new Map<string, TelegramMessageBurst>();
@@ -25,9 +26,20 @@ export async function startTelegramUserResponder(): Promise<void> {
     return;
   }
 
-  started = true;
   const client = createTelegramUserClient();
-  await client.connect();
+
+  try {
+    await client.connect();
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        message: "Telegram user client connect failed",
+        detail: error instanceof Error ? error.message : "Unknown error"
+      })
+    );
+    return;
+  }
 
   if (!(await client.checkAuthorization())) {
     console.warn(
@@ -36,8 +48,17 @@ export async function startTelegramUserResponder(): Promise<void> {
         message: "Telegram user mode is enabled but no authorized session exists. Run npm run telegram:user:login first."
       })
     );
+
+    try {
+      await client.disconnect();
+    } catch {
+      // ignore
+    }
+
     return;
   }
+
+  started = true;
 
   client.addEventHandler(async (event: NewMessageEvent) => {
     try {
@@ -119,11 +140,23 @@ async function flushTelegramUserBurst(client: TelegramClient, senderId: string):
       channelLabel: "telegram-user"
     });
 
+    const photoPath = await pickTelegramDatasetPhotoPath();
+
     await sendTelegramUserMessage({
       client,
       chatId: burst.chatId,
-      text: result.reply
+      text: result.reply,
+      photoPath
     });
+
+    console.log(
+      JSON.stringify({
+        level: "info",
+        message: "Telegram user account reply sent",
+        channel: "telegram-user",
+        route: result.route
+      })
+    );
   } catch (error) {
     console.error(
       JSON.stringify({
@@ -138,18 +171,28 @@ async function flushTelegramUserBurst(client: TelegramClient, senderId: string):
 async function normalizeTelegramUserEvent(event: NewMessageEvent): Promise<TelegramUserMessage | null> {
   const message = event.message;
 
-  if (!message || message.out || !message.isPrivate || !message.message?.trim()) {
+  if (!message || message.out || !message.message?.trim()) {
     return null;
   }
 
-  const sender = await message.getSender();
-  const senderId = sender?.id?.toString();
-
-  if (!senderId) {
+  const peer = message.peerId;
+  // User-account DMs are PeerUser; rely on peer (isPrivate alone can miss some client builds).
+  if (!peer || peer.className !== "PeerUser") {
     return null;
   }
 
-  const displayName = "firstName" in sender ? [sender.firstName, sender.lastName].filter(Boolean).join(" ") : undefined;
+  const senderId = String(peer.userId);
+  let displayName: string | undefined;
+
+  try {
+    const sender = await message.getSender();
+
+    if (sender && "firstName" in sender) {
+      displayName = [sender.firstName, sender.lastName].filter(Boolean).join(" ") || undefined;
+    }
+  } catch {
+    // still reply using numeric id
+  }
 
   return {
     chatId: senderId,

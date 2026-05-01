@@ -348,6 +348,7 @@ export async function handleIncomingFanvueMessage(event: FanvueIncomingMessageEv
   await updateFanMemoryAfterExchange({
     fan,
     previousMemory: memory,
+    channelLabel: "fanvue",
     userMessage: normalizedEvent.messageText,
     botReply:
       customRequestStatus === "soft_custom_pitch"

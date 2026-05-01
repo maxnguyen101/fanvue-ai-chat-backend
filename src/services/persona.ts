@@ -107,6 +107,8 @@ export function buildMemorySummary(memory: FanMemory | null): string {
 
   return [
     `Display name: ${memory.display_name || "unknown"}`,
+    `Last channel (where they chat): ${memory.last_channel || "unknown"}`,
+    `Approx. exchanges so far: ${typeof memory.message_count === "number" ? memory.message_count : 0}`,
     `Recent conversation summary: ${sanitizeMemoryForPrompt(memory.last_messages) || "No prior messages yet."}`,
     `Known preferences and favorite vibes: ${memory.known_preferences || "unknown"}`,
     `Tone preference: ${memory.tone_preference || "casual"}`,

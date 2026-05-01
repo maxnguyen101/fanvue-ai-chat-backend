@@ -3,7 +3,7 @@ import { getDirectReply, getStaleReplyFallback } from "./directReplies";
 import { generateReply } from "./llm";
 import { detectLanguage, isSpanish } from "./language";
 import { recordConversationAudit } from "./conversationAudit";
-import { getFanMemory, updateFanMemoryAfterExchange, type FanIdentity } from "./memory";
+import { createEmptyMemory, getFanMemory, updateFanMemoryAfterExchange, type FanIdentity } from "./memory";
 import { buildMemorySummary, buildPersonaPrompt } from "./persona";
 import {
   checkIncomingMessageSafety,
@@ -38,7 +38,23 @@ const repeatedFallbacks = [
 ];
 
 export async function generateChatPipelineReply(input: ChatPipelineInput): Promise<ChatPipelineResult> {
-  const memory = await getFanMemory(input.fan);
+  let memory: NonNullable<Awaited<ReturnType<typeof getFanMemory>>>;
+
+  try {
+    const fetched = await getFanMemory(input.fan);
+    memory = fetched ?? createEmptyMemory(input.fan);
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        message: "getFanMemory failed; continuing with empty memory so the reply can still send",
+        fan_id: input.fan.id,
+        detail: error instanceof Error ? error.message : "Unknown error"
+      })
+    );
+    memory = createEmptyMemory(input.fan);
+  }
+
   const detectedLanguage = detectLanguage(input.userMessage);
   const incomingSafety = checkIncomingMessageSafety(input.userMessage);
 
@@ -195,26 +211,38 @@ export async function generateChatPipelineReply(input: ChatPipelineInput): Promi
 
   rememberCachedReply(input, reply);
 
-  await updateFanMemoryAfterExchange({
-    fan: input.fan,
-    previousMemory: memory,
-    userMessage: input.userMessage,
-    botReply:
-      customRequestAction.type === "soft_custom_pitch"
-        ? `${reply} [${input.channelLabel} soft custom request pitch]`
-        : customRequestAction.type === "ask_custom_details"
-          ? `${reply} [${input.channelLabel} asked for custom request details]`
-        : customRequestAction.type === "submitted_custom_request"
-            ? `${reply} [${input.channelLabel} submitted custom request to creator]`
-            : customRequestAction.type === "quote_custom_price"
-              ? `${reply} [${input.channelLabel} quoted custom price]`
-              : customRequestAction.type === "counter_custom_price"
-                ? `${reply} [${input.channelLabel} countered custom price]`
-                : customRequestAction.type === "payment_followup"
-                  ? `${reply} [${input.channelLabel} custom payment followup]`
-                  : reply,
-    blockedReason
-  });
+  try {
+    await updateFanMemoryAfterExchange({
+      fan: input.fan,
+      previousMemory: memory,
+      channelLabel: input.channelLabel,
+      userMessage: input.userMessage,
+      botReply:
+        customRequestAction.type === "soft_custom_pitch"
+          ? `${reply} [${input.channelLabel} soft custom request pitch]`
+          : customRequestAction.type === "ask_custom_details"
+            ? `${reply} [${input.channelLabel} asked for custom request details]`
+          : customRequestAction.type === "submitted_custom_request"
+              ? `${reply} [${input.channelLabel} submitted custom request to creator]`
+              : customRequestAction.type === "quote_custom_price"
+                ? `${reply} [${input.channelLabel} quoted custom price]`
+                : customRequestAction.type === "counter_custom_price"
+                  ? `${reply} [${input.channelLabel} countered custom price]`
+                  : customRequestAction.type === "payment_followup"
+                    ? `${reply} [${input.channelLabel} custom payment followup]`
+                    : reply,
+      blockedReason
+    });
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        message: "updateFanMemoryAfterExchange failed; reply will still be sent",
+        fan_id: input.fan.id,
+        detail: error instanceof Error ? error.message : "Unknown error"
+      })
+    );
+  }
 
   await recordConversationAudit({
     fanId: input.fan.id,

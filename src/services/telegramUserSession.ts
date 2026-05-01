@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { TelegramClient } from "telegram";
 import { StringSession } from "telegram/sessions";
+import { clampTelegramOutgoingText } from "./telegram";
 
 export interface TelegramUserMessage {
   chatId: string;
@@ -60,8 +61,35 @@ export async function sendTelegramUserMessage(input: {
   client: TelegramClient;
   chatId: string;
   text: string;
+  photoPath?: string;
 }): Promise<void> {
-  await input.client.sendMessage(input.chatId, {
-    message: input.text
+  const raw = String(input.chatId).trim();
+  // Telegram user IDs are 64-bit; JS numbers lose precision — GramJS accepts bigint peers.
+  const peer = /^\d+$/.test(raw) ? BigInt(raw) : raw;
+  const message = clampTelegramOutgoingText(input.text);
+  const photoPath = input.photoPath?.trim();
+
+  if (photoPath) {
+    try {
+      await fs.access(photoPath);
+      await input.client.sendMessage(peer, {
+        message,
+        file: photoPath
+      });
+      return;
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          level: "warn",
+          message: "Telegram user sendMessage with photo failed; sending text only",
+          photo_path: photoPath,
+          detail: error instanceof Error ? error.message : "Unknown error"
+        })
+      );
+    }
+  }
+
+  await input.client.sendMessage(peer, {
+    message
   });
 }

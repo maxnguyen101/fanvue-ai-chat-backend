@@ -19,6 +19,10 @@ export interface FanMemory {
   notes: string;
   created_at: string;
   updated_at: string;
+  /** e.g. fanvue, telegram, telegram-user, whatsapp, local */
+  last_channel: string | null;
+  /** Completed exchanges (incremented each turn) */
+  message_count: number;
 }
 
 interface UpdateMemoryInput {
@@ -27,6 +31,8 @@ interface UpdateMemoryInput {
   userMessage: string;
   botReply: string;
   blockedReason?: SafetyBlockReason;
+  /** When set, stored on the row for persona / analytics */
+  channelLabel?: string;
 }
 
 let supabaseClient: SupabaseClient | null = null;
@@ -70,10 +76,13 @@ export async function updateFanMemoryAfterExchange(input: UpdateMemoryInput): Pr
   const now = new Date().toISOString();
   const base = input.previousMemory ?? createEmptyMemory(input.fan);
   const extractedFacts = input.blockedReason ? [] : extractImportantFacts(input.userMessage, input.botReply);
+  const channel = input.channelLabel?.trim() || base.last_channel;
   const updatedMemory: FanMemory = {
     ...base,
     fanvue_user_id: input.fan.id,
     display_name: input.fan.displayName ?? base.display_name,
+    last_channel: channel ?? null,
+    message_count: (base.message_count ?? 0) + 1,
     last_messages: buildRollingSummary({
       existingSummary: base.last_messages,
       displayName: input.fan.displayName ?? base.display_name ?? "Fan",
@@ -144,6 +153,8 @@ export async function recordFanMonetizationEvent(input: {
     ...base,
     fanvue_user_id: input.fan.id,
     display_name: input.fan.displayName ?? base.display_name,
+    last_channel: base.last_channel,
+    message_count: base.message_count ?? 0,
     spend_level: getSpendLevel(input.amountCents, base.spend_level),
     notes: truncate(
       [
@@ -167,6 +178,24 @@ export async function clearFanMemory(fanvueUserId: string): Promise<void> {
 
   if (!supabase) {
     inMemoryStore.delete(fanvueUserId);
+    return;
+  }
+
+  if (usesBackendRpcSecret()) {
+    const { error } = await supabase.rpc("fanvue_delete_memory", {
+      p_backend_secret: getBackendRpcSecret(),
+      p_fanvue_user_id: fanvueUserId
+    });
+
+    if (error) {
+      console.warn(
+        JSON.stringify({
+          level: "warn",
+          message: "Failed to clear fan memory through RPC",
+          detail: error.message
+        })
+      );
+    }
     return;
   }
 
@@ -274,7 +303,7 @@ function firstRow<T>(data: unknown): T | null {
   return (data as T | null) ?? null;
 }
 
-function createEmptyMemory(fan: FanIdentity): FanMemory {
+export function createEmptyMemory(fan: FanIdentity): FanMemory {
   const now = new Date().toISOString();
 
   return {
@@ -287,7 +316,9 @@ function createEmptyMemory(fan: FanIdentity): FanMemory {
     last_interaction_at: null,
     notes: "",
     created_at: now,
-    updated_at: now
+    updated_at: now,
+    last_channel: null,
+    message_count: 0
   };
 }
 
@@ -302,7 +333,9 @@ function normalizeMemoryRow(memory: FanMemory): FanMemory {
     last_interaction_at: memory.last_interaction_at,
     notes: memory.notes ?? "",
     created_at: memory.created_at,
-    updated_at: memory.updated_at
+    updated_at: memory.updated_at,
+    last_channel: memory.last_channel ?? null,
+    message_count: typeof memory.message_count === "number" ? memory.message_count : Number(memory.message_count ?? 0) || 0
   };
 }
 
@@ -323,9 +356,9 @@ function buildRollingSummary(input: {
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean)
-    .slice(-8);
+    .slice(-12);
 
-  return truncate(lines.join("\n"), 1600);
+  return truncate(lines.join("\n"), 2200);
 }
 
 interface ImportantFact {
@@ -394,6 +427,7 @@ function extractImportantFacts(userMessage: string, botReply: string): Important
 
   addNicknameFacts(facts, message);
   addSourceFacts(facts, lower);
+  addLanguagePreferenceFacts(facts, message, lower);
   addOutfitAndVibeFacts(facts, lower);
   addCustomRequestFacts(facts, message, botReply);
   addBuyerIntentFacts(facts, lower);
@@ -422,13 +456,24 @@ function addNicknameFacts(facts: ImportantFact[], message: string): void {
   }
 }
 
+function addLanguagePreferenceFacts(facts: ImportantFact[], message: string, lower: string): void {
+  if (/[áéíóúñü¿¡]/.test(message) || /\b(hola|buenos|gracias|amor|qué|que tal|cómo estas|como estas)\b/i.test(lower)) {
+    facts.push({
+      key: "language:spanish",
+      text: "Fan often writes in Spanish.",
+      preference: true
+    });
+  }
+}
+
 function addSourceFacts(facts: ImportantFact[], lower: string): void {
   const sourceMap: Array<[RegExp, string]> = [
     [/\b(insta|instagram|ig)\b/i, "Instagram"],
     [/\bfanvue\b/i, "Fanvue"],
     [/\btiktok\b/i, "TikTok"],
     [/\btwitter|x\.com\b/i, "Twitter/X"],
-    [/\blinktree|link in bio\b/i, "Linktree"]
+    [/\blinktree|link in bio\b/i, "Linktree"],
+    [/\btelegram\b/i, "Telegram"]
   ];
 
   for (const [pattern, source] of sourceMap) {
@@ -529,7 +574,7 @@ function updateImportantNotes(existing: string, facts: ImportantFact[], now: str
     return existing;
   }
 
-  return truncate([existing, ...newLines].filter(Boolean).join("\n"), 2400);
+  return truncate([existing, ...newLines].filter(Boolean).join("\n"), 3200);
 }
 
 function dedupeFacts(facts: ImportantFact[]): ImportantFact[] {
